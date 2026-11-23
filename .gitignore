@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.pyc
+
+# Revit project files and backups (never commit models)
+*.rvt
+*.rfa
+*.rte
+*.rft
+*.rvt.*
+*.0001.rvt
+*.bak
+
+# Editors / OS
+.vs/
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# Logs and local-only
+*.log
+*.tmp
+.claude/settings.local.json
