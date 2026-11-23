@@ -40,7 +40,7 @@ clr.AddReference("System")
 from System.Collections.Generic import List
 
 # Pure 2D helpers (lib\topo_split.py)
-from topo_split import split_region, loop_points, in_region, area2
+from topo_split import split_region, loop_points, in_region, area2, snap_height
 
 # ╦  ╦╔═╗╦═╗╦╔═╗╔╗ ╦  ╔═╗╔═╗
 # ╚╗╔╝╠═╣╠╦╝║╠═╣╠╩╗║  ║╣ ╚═╗
@@ -52,6 +52,8 @@ TOL   = 0.001          # ft (Revit internal units)
 DEFAULT_TOL_MM = 500.0
 EXT_FT = 5000.0        # beams are extended this far past the outline (ft)
 INDEX_CELL_FT = 30.0   # bucket size for the Toposolid triangle lookup (ft)
+MAX_SNAP_MM = 1000.0   # outline points outside the top surface take the height of the
+                       # nearest top point if they are this close (mm); farther ones are skipped
 
 
 # ╔═╗╦ ╦╔╗╔╔═╗╔╦╗╦╔═╗╔╗╔╔═╗
@@ -206,6 +208,26 @@ def top_z(grid, x, y):
     return None
 
 
+def snap_top_z(grid, x, y, max_ft):
+    """Height of the nearest Toposolid top point within max_ft (XY), or None.
+    Returns (height, distance_ft). Used for outline points that sit on, or a
+    hair outside, the edge of the top surface."""
+    cx = int(math.floor(x / INDEX_CELL_FT))
+    cy = int(math.floor(y / INDEX_CELL_FT))
+    r = int(math.ceil(max_ft / INDEX_CELL_FT)) + 1
+    cands = []
+    seen = set()
+    for i in range(cx - r, cx + r + 1):
+        for j in range(cy - r, cy + r + 1):
+            for T in grid.get((i, j), []):
+                k = id(T)
+                if k in seen:
+                    continue
+                seen.add(k)
+                cands.append(tuple((p.X, p.Y, p.Z) for p in T))
+    return snap_height(cands, x, y, max_ft)
+
+
 def decimate(points, cell):
     """Keep one point per XY sampling cell. Cell size = tolerance."""
     cells = {}
@@ -243,12 +265,19 @@ def create_zone_floor(zone, samples, grid, cell, level, floor_type_id):
         if in_region((p.X, p.Y), zone['outer'], zone['holes']):
             pts.append((p.X, p.Y, p.Z))
     skipped = 0
+    snapped = 0
+    snap_max_ft = 0.0
     for loop in [zone['outer']] + zone['holes']:
         for (x, y) in loop_points(loop, cell):
             zz = top_z(grid, x, y)
             if zz is None:
-                skipped += 1
-                continue
+                hit = snap_top_z(grid, x, y, mm_to_ft(MAX_SNAP_MM))
+                if hit is None:
+                    skipped += 1
+                    continue
+                zz, dist = hit
+                snapped += 1
+                snap_max_ft = max(snap_max_ft, dist)
             pts.append((x, y, zz))
 
     loops = List[CurveLoop]()
@@ -277,7 +306,7 @@ def create_zone_floor(zone, samples, grid, cell, level, floor_type_id):
         except Exception:
             rejected += 1
     doc.Regenerate()
-    return floor, len(pts), added, rejected, skipped
+    return floor, len(pts), added, rejected, skipped, snapped, snap_max_ft * 304.8
 
 
 def build_zones_for_topo(levels, topo, xf, beams, floor_type_id, cell):
@@ -442,11 +471,11 @@ def main():
                     topo.Id.Value, len(zones), len(samples)))
                 for i, zone in enumerate(zones):
                     try:
-                        floor, n_pts, n_add, n_rej, n_skip = create_zone_floor(
+                        floor, n_pts, n_add, n_rej, n_skip, n_snap, snap_mm = create_zone_floor(
                             zone, samples, grid, cell, level, floor_type_id)
                         created += 1
-                        report.append(u"  אזור {}: נוספו {}, נדחו {}, מחוץ לטופוסולד {}".format(
-                            i + 1, n_add, n_rej, n_skip))
+                        report.append(u"  אזור {}: נוספו {}, נדחו {}, הודבקו לקצה {} (מרחק מקסימלי {:.0f} מ\"מ), נשארו בלי גובה {}".format(
+                            i + 1, n_add, n_rej, n_snap, snap_mm, n_skip))
                     except Exception as ex:
                         messages.append(u"Toposolid {} אזור {}: {}".format(
                             topo.Id.Value, i + 1, full_error(ex)))

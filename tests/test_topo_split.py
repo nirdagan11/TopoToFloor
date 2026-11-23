@@ -149,5 +149,44 @@ class FootprintTests(unittest.TestCase):
         self.assertEqual(len(ts.footprint_segments(tris)), 4)
 
 
+class SnapTests(unittest.TestCase):
+    """Outline points on or just outside the top surface take the nearest top height."""
+
+    def setUp(self):
+        # sloped triangle: z rises along x, 0 at x=0 to 10 at x=10
+        self.T = ((0.0, 0.0, 0.0), (10.0, 0.0, 10.0), (0.0, 10.0, 0.0))
+
+    def test_point_inside_gets_interpolated_height(self):
+        self.assertAlmostEqual(ts.height_in_tri3(self.T, 5.0, 0.0), 5.0, places=9)
+        self.assertEqual(ts.snap_height([self.T], 5.0, 0.0, 1.0), (5.0, 0.0))
+
+    def test_point_just_outside_edge_snaps_to_edge_height(self):
+        # 1e-5 beyond the sloped edge: strict test fails, snap returns the edge height
+        self.assertIsNone(ts.height_in_tri3(self.T, 5.0 + 1e-5, 5.0 + 1e-5))
+        z, d = ts.snap_height([self.T], 5.0 + 1e-5, 5.0 + 1e-5, 1.0)
+        self.assertAlmostEqual(z, 5.0, places=4)
+        self.assertLess(d, 1e-4)
+
+    def test_corner_point_gets_corner_height(self):
+        T = ((0.0, 0.0, 1.0), (10.0, 0.0, 3.0), (0.0, 10.0, 2.0))
+        z, d = ts.snap_height([T], -1e-6, -1e-6, 1.0)
+        self.assertAlmostEqual(z, 1.0, places=5)
+
+    def test_projection_on_edge_interpolates_along_edge(self):
+        T = ((0.0, 0.0, 0.0), (10.0, 0.0, 4.0), (0.0, 10.0, 0.0))
+        z, d = ts.snap_height([T], 5.0, -1.0, 2.0)
+        self.assertAlmostEqual(z, 2.0, places=9)
+        self.assertAlmostEqual(d, 1.0, places=9)
+
+    def test_nearest_triangle_wins(self):
+        near = ((0.0, 0.0, 7.0), (1.0, 0.0, 7.0), (0.0, 1.0, 7.0))
+        far = ((100.0, 100.0, 1.0), (101.0, 100.0, 1.0), (100.0, 101.0, 1.0))
+        z, d = ts.snap_height([far, near], 2.0, 2.0, 10.0)
+        self.assertAlmostEqual(z, 7.0, places=9)
+
+    def test_point_far_away_is_not_snapped(self):
+        self.assertIsNone(ts.snap_height([self.T], 50.0, 50.0, 1.0))
+
+
 if __name__ == "__main__":
     unittest.main()

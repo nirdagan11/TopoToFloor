@@ -305,6 +305,59 @@ def sample_edge(a, b, spacing):
             for k in range(n + 1)]
 
 
+def closest_on_segment3(p, q, x, y):
+    """(distance in XY, height) of the point on 3D segment p-q closest to (x, y).
+    p and q are (x, y, z) tuples."""
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 < 1e-24 else ((x - p[0]) * dx + (y - p[1]) * dy) / L2
+    t = max(0.0, min(1.0, t))
+    px, py = p[0] + t * dx, p[1] + t * dy
+    return math.hypot(x - px, y - py), p[2] + t * (q[2] - p[2])
+
+
+def height_in_tri3(T, x, y, eps=-1e-9):
+    """Height of 3D triangle T (three (x, y, z) tuples) at (x, y), or None outside it."""
+    (ax, ay, az), (bx, by, bz), (cx, cy, cz) = T
+    d = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+    if abs(d) < 1e-12:
+        return None
+    l1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / d
+    l2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / d
+    l3 = 1.0 - l1 - l2
+    if l1 < eps or l2 < eps or l3 < eps:
+        return None
+    return l1 * az + l2 * bz + l3 * cz
+
+
+def closest_on_tri3(T, x, y):
+    """(distance in XY, height) of the point on triangle T closest to (x, y)."""
+    z = height_in_tri3(T, x, y)
+    if z is not None:
+        return 0.0, z
+    a, b, c = T
+    best = None
+    for p, q in ((a, b), (b, c), (c, a)):
+        hit = closest_on_segment3(p, q, x, y)
+        if best is None or hit[0] < best[0]:
+            best = hit
+    return best
+
+
+def snap_height(tris, x, y, max_dist):
+    """Height of the nearest point of the triangles (three (x, y, z) tuples each)
+    to (x, y), if it lies within max_dist in XY. Returns (height, distance) or None.
+    Used for outline points that sit on, or just outside, the edge of the top surface."""
+    best = None
+    for T in tris:
+        d, z = closest_on_tri3(T, x, y)
+        if best is None or d < best[1]:
+            best = (z, d)
+    if best is None or best[1] > max_dist:
+        return None
+    return best
+
+
 def loop_points(loop, spacing):
     """All sampled points on a closed loop (duplicates removed by key)."""
     out = []
