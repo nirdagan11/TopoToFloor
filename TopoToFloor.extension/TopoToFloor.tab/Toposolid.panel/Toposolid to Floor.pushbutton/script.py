@@ -40,7 +40,7 @@ clr.AddReference("System")
 from System.Collections.Generic import List
 
 # Pure 2D helpers (lib\topo_split.py)
-from topo_split import split_region, loop_points, in_region, area2, snap_height
+from topo_split import split_region, loop_points, in_region, area2, snap_height, outline_from_triangles
 
 # ╦  ╦╔═╗╦═╗╦╔═╗╔╗ ╦  ╔═╗╔═╗
 # ╚╗╔╝╠═╣╠╦╝║╠═╣╠╩╗║  ║╣ ╚═╗
@@ -52,6 +52,7 @@ TOL   = 0.001          # ft (Revit internal units)
 DEFAULT_TOL_MM = 500.0
 EXT_FT = 5000.0        # beams are extended this far past the outline (ft)
 INDEX_CELL_FT = 30.0   # bucket size for the Toposolid triangle lookup (ft)
+OUTLINE_WELD_MM = 2.0  # base mesh vertices closer than this are the same point (mm)
 MAX_SNAP_MM = 1000.0   # outline points outside the top surface take the height of the
                        # nearest top point if they are this close (mm); farther ones are skipped
 
@@ -98,38 +99,29 @@ def get_toposolid_solids(topo):
     return [s for s in collect_solids(geo, []) if s.Volume > 0]
 
 
-def get_bottom_face(solids):
-    """Lowest planar face pointing straight down = flat base outline."""
-    best = None
+def bottom_triangles(solids, xf):
+    """All downward-facing triangles of the Toposolid base, in host XY.
+    The base is a mesh of many faces at different heights (not one flat face),
+    so the outline is built from all of them (see topo_split.outline_from_triangles)."""
+    tris = []
     for solid in solids:
         for face in solid.Faces:
-            if not isinstance(face, PlanarFace):
+            bb = face.GetBoundingBox()
+            mid = UV((bb.Min.U + bb.Max.U) / 2.0, (bb.Min.V + bb.Max.V) / 2.0)
+            if xf.OfVector(face.ComputeNormal(mid)).Z > -0.5:
                 continue
-            if face.FaceNormal.Z > -0.99:
+            mesh = face.Triangulate()
+            if mesh is None:
                 continue
-            if best is None:
-                best = face
-            elif face.Origin.Z < best.Origin.Z - TOL:
-                best = face
-            elif abs(face.Origin.Z - best.Origin.Z) <= TOL and face.Area > best.Area:
-                best = face
-    return best
-
-
-def outline_xy(bottom, xf):
-    """Base outline in host XY: (outer, holes). Arcs are tessellated."""
-    loops = []
-    for loop in bottom.GetEdgesAsCurveLoops():
-        pts = []
-        for curve in loop:
-            for p in curve.Tessellate():
-                h = xf.OfPoint(p)
-                pts.append((h.X, h.Y))
-        loops.append(pts)
-    if not loops:
-        raise Exception(u"לא נמצא קו מתאר לבסיס ה-Toposolid")
-    loops.sort(key=lambda L: -abs(area2(L)))     # largest loop = outer
-    return loops[0], loops[1:]
+            verts = mesh.Vertices
+            for i in range(mesh.NumTriangles):
+                tri = mesh.get_Triangle(i)
+                pts = []
+                for k in range(3):
+                    h = xf.OfPoint(verts[int(tri.get_Index(k))])
+                    pts.append((h.X, h.Y))
+                tris.append(tuple(pts))
+    return tris
 
 
 def beam_cuts(beams):
@@ -314,11 +306,13 @@ def build_zones_for_topo(levels, topo, xf, beams, floor_type_id, cell):
     solids = get_toposolid_solids(topo)
     if not solids:
         raise Exception(u"ל-Toposolid אין גאומטריה")
-    bottom = get_bottom_face(solids)
-    if bottom is None:
-        raise Exception(u"לא נמצא משטח תחתון מישורי ב-Toposolid")
-
-    outer, holes = outline_xy(bottom, xf)
+    base_tris = bottom_triangles(solids, xf)
+    outline = outline_from_triangles(base_tris,
+                                     weld_tol=mm_to_ft(OUTLINE_WELD_MM),
+                                     min_hole_area=mm_to_ft(1000.0) ** 2)
+    if outline is None:
+        raise Exception(u"לא נמצא קו מתאר לבסיס ה-Toposolid")
+    outer, holes = outline
     zones = split_region(outer, holes, beam_cuts(beams))
     if not zones:
         raise Exception(u"החלוקה לא יצרה אזורים")

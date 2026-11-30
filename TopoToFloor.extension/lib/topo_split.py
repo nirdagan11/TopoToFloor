@@ -243,6 +243,115 @@ def footprint_segments(triangles):
     return [first[k] for k in count if count[k] == 1]
 
 
+def _key(p):
+    return (round(p[0], TOL_KEY), round(p[1], TOL_KEY))
+
+
+def weld_segments(segs, tol):
+    """Merge segment endpoints closer than tol, and drop duplicate and zero-length
+    segments. Mesh edges from neighbouring faces often differ by a few micrometres."""
+    if tol <= 0:
+        return segs
+    reps = []
+    grid = {}
+
+    def rep_of(p):
+        gx = int(math.floor(p[0] / tol))
+        gy = int(math.floor(p[1] / tol))
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                for k in grid.get((gx + i, gy + j), []):
+                    q = reps[k]
+                    if math.hypot(q[0] - p[0], q[1] - p[1]) <= tol:
+                        return q
+        reps.append(p)
+        grid.setdefault((gx, gy), []).append(len(reps) - 1)
+        return p
+
+    out = []
+    seen = set()
+    for a, b in segs:
+        a, b = rep_of(a), rep_of(b)
+        if a == b:
+            continue
+        k = tuple(sorted([_key(a), _key(b)]))
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append((a, b))
+    return out
+
+
+def prune_spurs(segs):
+    """Remove dangling segments (a point used by one segment only), repeatedly.
+    A spur would make a loop touch itself."""
+    segs = list(segs)
+    while True:
+        deg = {}
+        for a, b in segs:
+            deg[_key(a)] = deg.get(_key(a), 0) + 1
+            deg[_key(b)] = deg.get(_key(b), 0) + 1
+        kept = [(a, b) for a, b in segs if deg[_key(a)] > 1 and deg[_key(b)] > 1]
+        if len(kept) == len(segs):
+            return segs
+        segs = kept
+
+
+def boundary_cycles(segs):
+    """Closed walks around the planar graph of segments, keeping the face on one side.
+    Each walk leaves a point by the next segment around it, so a point where two parts
+    of the boundary touch does not send the walk into the wrong part."""
+    adj = {}
+    coords = {}
+    for a, b in segs:
+        ka, kb = _key(a), _key(b)
+        coords[ka] = a
+        coords[kb] = b
+        adj.setdefault(ka, []).append(kb)
+        adj.setdefault(kb, []).append(ka)
+    for v in adj:
+        ox, oy = coords[v]
+        adj[v].sort(key=lambda w: math.atan2(coords[w][1] - oy, coords[w][0] - ox))
+    visited = set()
+    cycles = []
+    for a in adj:
+        for b in adj[a]:
+            if (a, b) in visited:
+                continue
+            cyc = []
+            u, v = a, b
+            while (u, v) not in visited:
+                visited.add((u, v))
+                cyc.append(coords[u])
+                nb = adj[v]
+                w = nb[(nb.index(u) - 1) % len(nb)]
+                u, v = v, w
+            if len(cyc) >= 3:
+                cycles.append(cyc)
+    return cycles
+
+
+def outline_from_triangles(triangles, weld_tol=0.0, min_hole_area=0.0):
+    """Outline and holes of a Toposolid base given as 2D triangles (a mesh, not one face).
+    weld_tol: endpoints closer than this are the same point (model units).
+    min_hole_area: clockwise loops inside the outline smaller than this are ignored.
+    Returns (outer, holes) with the outer loop counter-clockwise, or None."""
+    segs = prune_spurs(weld_segments(footprint_segments(triangles), weld_tol))
+    cycles = [c for c in boundary_cycles(segs) if abs(area2(c)) > 1e-12]
+    outers = [c for c in cycles if area2(c) < 0]          # clockwise walks
+    if not outers:
+        return None
+    outer_walk = max(outers, key=lambda c: abs(area2(c)))
+    outer = list(reversed(outer_walk))                     # counter-clockwise
+    holes = []
+    for c in outers:
+        if c is outer_walk:
+            continue
+        if abs(area2(c)) / 2.0 >= min_hole_area and point_in_poly(c[0], outer):
+            holes.append(list(reversed(c)))
+    return outer, holes
+
+
 def point_in_triangles(pt, triangles):
     """True if pt is inside (or on) any of the 2D triangles."""
     x, y = pt

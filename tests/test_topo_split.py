@@ -149,6 +149,56 @@ class FootprintTests(unittest.TestCase):
         self.assertEqual(len(ts.footprint_segments(tris)), 4)
 
 
+class MeshOutlineTests(unittest.TestCase):
+    """A Toposolid base is a mesh of many triangles: the outline is the boundary
+    of the mesh, not one face. Triangles are 2D (x, y) tuples."""
+
+    def test_fan_of_four_triangles_gives_square_outline(self):
+        c = (5.0, 5.0)
+        corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+        tris = [(c, corners[i], corners[(i + 1) % 4]) for i in range(4)]
+        res = ts.outline_from_triangles(tris)
+        self.assertIsNotNone(res)
+        outer, holes = res
+        self.assertEqual(len(outer), 4)
+        self.assertEqual(holes, [])
+        self.assertAlmostEqual(abs(ts.area2(outer)) / 2.0, 100.0, places=6)
+
+    def test_ring_of_triangles_gives_outer_and_hole(self):
+        tris = [
+            ((0, 0), (10, 0), (7, 3)), ((0, 0), (7, 3), (3, 3)),
+            ((10, 0), (10, 10), (7, 7)), ((10, 0), (7, 7), (7, 3)),
+            ((10, 10), (0, 10), (3, 7)), ((10, 10), (3, 7), (7, 7)),
+            ((0, 10), (0, 0), (3, 3)), ((0, 10), (3, 3), (3, 7)),
+        ]
+        outer, holes = ts.outline_from_triangles(tris)
+        self.assertEqual(len(holes), 1)
+        self.assertAlmostEqual(abs(ts.area2(outer)) / 2.0, 100.0, places=6)
+        self.assertAlmostEqual(abs(ts.area2(holes[0])) / 2.0, 16.0, places=6)
+
+    def test_outline_does_not_depend_on_triangle_order_or_winding(self):
+        c = (5.0, 5.0)
+        corners = [(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]
+        tris = [(corners[(i + 1) % 4], c, corners[i]) for i in (2, 0, 3, 1)]
+        outer, holes = ts.outline_from_triangles(tris)
+        self.assertEqual(len(outer), 4)
+        self.assertAlmostEqual(abs(ts.area2(outer)) / 2.0, 100.0, places=6)
+
+    def test_weld_closes_a_hairline_gap_between_faces(self):
+        # two triangles of a square; the shared corner differs by 1e-7 (a mesh gap)
+        tris = [((0.0, 0.0), (10.0, 0.0), (10.0, 10.0)),
+                ((0.0, 0.0), (10.0 + 1e-7, 10.0), (0.0, 10.0))]
+        outer, holes = ts.outline_from_triangles(tris, weld_tol=1e-3)
+        self.assertEqual(len(outer), 4)
+        self.assertEqual(holes, [])
+        self.assertAlmostEqual(abs(ts.area2(outer)) / 2.0, 100.0, places=4)
+
+    def test_single_triangle_is_its_own_outline(self):
+        outer, holes = ts.outline_from_triangles([((0, 0), (4, 0), (0, 3))])
+        self.assertEqual(len(outer), 3)
+        self.assertAlmostEqual(abs(ts.area2(outer)) / 2.0, 6.0, places=6)
+
+
 class SnapTests(unittest.TestCase):
     """Outline points on or just outside the top surface take the nearest top height."""
 
