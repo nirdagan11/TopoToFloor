@@ -145,10 +145,17 @@ def beam_cuts(beams):
 
 
 def top_triangles(solids, xf):
-    """Upward-facing triangles of the Toposolid top, in host coordinates."""
+    """Triangles of the Toposolid TOP faces only, in host coordinates.
+    A face is chosen by its normal (Z >= 0.5), not by triangle winding: vertical side
+    faces also have triangles whose winding looks upward, and their bottom vertices
+    (base height) were taken as the top height at the outline (tested with revit-mcp)."""
     tris = []
     for solid in solids:
         for face in solid.Faces:
+            bb = face.GetBoundingBox()
+            mid = UV((bb.Min.U + bb.Max.U) / 2.0, (bb.Min.V + bb.Max.V) / 2.0)
+            if xf.OfVector(face.ComputeNormal(mid)).Z < 0.5:
+                continue
             mesh = face.Triangulate()
             if mesh is None:
                 continue
@@ -158,8 +165,6 @@ def top_triangles(solids, xf):
                 a = xf.OfPoint(verts[int(tri.get_Index(0))])
                 b = xf.OfPoint(verts[int(tri.get_Index(1))])
                 c = xf.OfPoint(verts[int(tri.get_Index(2))])
-                if (b - a).CrossProduct(c - a).Z <= 1e-9:
-                    continue
                 tris.append((a, b, c))
     return tris
 
@@ -301,13 +306,13 @@ def create_zone_floor(zone, samples, grid, cell, level, floor_type_id):
         except Exception as ex:
             rejected += 1
             if first_err is None:
-                first_err = full_error(ex)
+                first_err = full_error(ex).split(u"\n")[0]
     doc.Regenerate()
     if pts and added == 0:
         # Nothing was placed: the floor would stay flat at the default height. Remove it and report.
         doc.Delete(floor.Id)
         raise Exception(u"לא נוספה אף נקודת Slab Shape (הגובה לא הועבר):\n" + (first_err or u""))
-    return floor, len(pts), added, rejected, skipped, snapped, snap_max_ft * 304.8
+    return floor, len(pts), added, rejected, skipped, snapped, snap_max_ft * 304.8, first_err
 
 
 def build_zones_for_topo(levels, topo, xf, beams, floor_type_id, cell):
@@ -474,11 +479,13 @@ def main():
                     topo.Id.Value, len(zones), len(samples)))
                 for i, zone in enumerate(zones):
                     try:
-                        floor, n_pts, n_add, n_rej, n_skip, n_snap, snap_mm = create_zone_floor(
+                        floor, n_pts, n_add, n_rej, n_skip, n_snap, snap_mm, first_err = create_zone_floor(
                             zone, samples, grid, cell, level, floor_type_id)
                         created += 1
                         report.append(u"  אזור {}: נוספו {}, נדחו {}, הודבקו לקצה {} (מרחק מקסימלי {:.0f} מ\"מ), נשארו בלי גובה {}".format(
                             i + 1, n_add, n_rej, n_snap, snap_mm, n_skip))
+                        if first_err:
+                            report.append(u"    שגיאה ראשונה בנקודה שנדחתה: " + first_err)
                     except Exception as ex:
                         messages.append(u"Toposolid {} אזור {}: {}".format(
                             topo.Id.Value, i + 1, full_error(ex)))
