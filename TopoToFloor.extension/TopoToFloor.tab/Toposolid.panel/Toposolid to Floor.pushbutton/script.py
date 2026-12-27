@@ -290,14 +290,23 @@ def create_zone_floor(zone, samples, grid, cell, level, floor_type_id):
         doc.Delete(floor.Id)
         raise Exception(u"העורך של Slab Shape לא נפתח ל-Floor מסוג זה. בחר Floor אדריכלי (לא מבני).")
 
+    # Revit API: SlabShapeEditor.DrawPoint(XYZ). AddPoint is not in the Revit 2024 API
+    # (checked with revit-mcp: DrawPoint keeps the given Z, AddPoint does not exist).
     added, rejected = 0, 0
+    first_err = None
     for (x, y, zz) in pts:
         try:
-            editor.AddPoint(XYZ(x, y, zz))
+            editor.DrawPoint(XYZ(x, y, zz))
             added += 1
-        except Exception:
+        except Exception as ex:
             rejected += 1
+            if first_err is None:
+                first_err = full_error(ex)
     doc.Regenerate()
+    if pts and added == 0:
+        # Nothing was placed: the floor would stay flat at the default height. Remove it and report.
+        doc.Delete(floor.Id)
+        raise Exception(u"לא נוספה אף נקודת Slab Shape (הגובה לא הועבר):\n" + (first_err or u""))
     return floor, len(pts), added, rejected, skipped, snapped, snap_max_ft * 304.8
 
 
